@@ -1,26 +1,39 @@
-'use client';
+'use client'
 
-import { Download, X, AlertCircle, CheckCircle, FileText } from 'lucide-react'
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'react-toastify'
-import { getShareInfo, downloadFileFromShare } from '../services/downloadService'
-
-interface ShareFileInfo {
-  id: string;
-  originalName: string;
-  fileSize: number;
-}
+import {
+  Download,
+  X,
+  AlertCircle,
+  Clock,
+  Lock,
+  ArrowRight,
+  PackageOpen,
+} from 'lucide-react'
+import { getShareInfo, downloadFileFromShare, type ShareFileInfo } from '../services/downloadService'
+import { formatSize, formatRemaining, FileTypeIcon } from '../lib/utils'
 
 interface ShareInfo {
-  shortCode: string;
-  status: 'idle' | 'loading' | 'success' | 'error';
-  downloadCount?: number;
-  expiresAt?: string;
-  totalSize?: number;
-  fileCount?: number;
-  files?: ShareFileInfo[];
-  error?: string;
+  shortCode: string
+  status: 'idle' | 'loading' | 'success' | 'error'
+  downloadCount?: number
+  expiresAt?: string
+  totalSize?: number
+  fileCount?: number
+  files?: ShareFileInfo[]
+  error?: string
+}
+
+function useCountdown(expiresAt?: string) {
+  const [, forceTick] = useState(0)
+  useEffect(() => {
+    if (!expiresAt) return
+    const id = setInterval(() => forceTick((t) => t + 1), 1000)
+    return () => clearInterval(id)
+  }, [expiresAt])
+  return expiresAt ? formatRemaining(expiresAt) : null
 }
 
 const Downloader = () => {
@@ -28,34 +41,29 @@ const Downloader = () => {
   const [input, setInput] = useState('')
   const [shareInfo, setShareInfo] = useState<ShareInfo | null>(null)
   const [isLoading, setIsLoading] = useState(false)
-  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null)
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({})
   const [needsPassword, setNeedsPassword] = useState(false)
   const [password, setPassword] = useState('')
   const [accessPassword, setAccessPassword] = useState('')
   const [passwordError, setPasswordError] = useState('')
   const [passwordAttempts, setPasswordAttempts] = useState(0)
+  const remaining = useCountdown(shareInfo?.expiresAt)
 
-  const extractShortCode = (input: string): string => {
-    const urlMatch = input.match(/\/d\/([a-z0-9]+)/i)
+  const extractShortCode = (value: string): string => {
+    const urlMatch = value.match(/\/d\/([a-z0-9-]+)/i)
     if (urlMatch) return urlMatch[1]
-    return input.trim()
-  }
-
-  const formatSize = (bytes: number) => {
-    if (bytes < 1024) return bytes + ' B'
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-    return (bytes / 1024 / 1024).toFixed(2) + ' MB'
+    return value.trim()
   }
 
   const handleFetchShare = async () => {
     if (!input.trim()) {
-      toast.error('Please enter a short code or share URL')
+      toast.error('Enter a share code or link first')
       return
     }
 
     const shortCode = extractShortCode(input)
-    if (!shortCode || shortCode.length === 0) {
-      toast.error('Invalid short code or URL format')
+    if (!shortCode) {
+      toast.error('Invalid share code or link')
       return
     }
 
@@ -102,8 +110,9 @@ const Downloader = () => {
         }
 
         const attemptsLeft = 3 - nextAttempts
-        setPasswordError(`Wrong password. ${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} left.`)
-        toast.error(`Wrong password. ${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} left.`)
+        const msg = `Wrong password. ${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} left.`
+        setPasswordError(msg)
+        toast.error(msg)
         return
       }
       setShareInfo({
@@ -117,15 +126,21 @@ const Downloader = () => {
   }
 
   const triggerDownload = async (file: ShareFileInfo) => {
-    if (!shareInfo?.shortCode) return
-    setDownloadingFileId(file.id)
+    if (!shareInfo?.shortCode || downloadProgress[file.id] !== undefined) return
+    setDownloadProgress((p) => ({ ...p, [file.id]: 0 }))
     try {
-      await downloadFileFromShare(shareInfo.shortCode, file.id, file.originalName, accessPassword)
-      toast.success(`Downloading ${file.originalName}`)
+      await downloadFileFromShare(shareInfo.shortCode, file.id, file.originalName, accessPassword, (percent) => {
+        setDownloadProgress((p) => ({ ...p, [file.id]: percent }))
+      })
+      toast.success(`Downloaded ${file.originalName}`)
     } catch (error: any) {
       toast.error(error.message || 'Failed to download file')
     } finally {
-      setDownloadingFileId(null)
+      setDownloadProgress((p) => {
+        const next = { ...p }
+        delete next[file.id]
+        return next
+      })
     }
   }
 
@@ -136,13 +151,7 @@ const Downloader = () => {
     }
   }
 
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') handleFetchShare()
-  }
-
-  const formatDate = (dateString: string) => new Date(dateString).toLocaleString()
-
-  const clearDownload = () => {
+  const clearAll = () => {
     setShareInfo(null)
     setInput('')
     setPassword('')
@@ -152,187 +161,184 @@ const Downloader = () => {
     setNeedsPassword(false)
   }
 
+  const isDownloading = Object.keys(downloadProgress).length > 0
+
   return (
-    <div className='w-full bg-linear-to-br from-slate-900 to-slate-800 px-4 py-6 sm:p-8'>
-      <div className='max-w-4xl mx-auto'>
-        <h1 className='text-2xl sm:text-4xl font-bold text-white mb-6 sm:mb-8 text-center'>Download Files</h1>
+    <div className="mx-auto w-full max-w-3xl px-4 py-10 sm:px-6 sm:py-14">
+      {/* Hero */}
+      <div className="mb-10 text-center">
+        <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+          Download a share
+        </h1>
+        <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-zinc-400 sm:text-base">
+          Paste a share link or enter the 8-character code to see the files waiting for you.
+        </p>
+      </div>
 
-        {/* Input Area */}
-        <div className='bg-slate-700 rounded-lg p-4 sm:p-8 mb-6 sm:mb-8'>
-          <div className='space-y-4'>
-            <div>
-              <label className='block text-white font-semibold mb-3 text-sm sm:text-base'>Enter Share Code or URL</label>
-              <div className='flex flex-col sm:flex-row gap-2'>
-                <input
-                  type='text'
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyPress={handleKeyPress}
-                  disabled={isLoading}
-                  placeholder='e.g., abc123ef or share URL'
-                  className='flex-1 px-4 py-3 rounded-lg bg-slate-600 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 text-sm'
-                />
-                <button
-                  onClick={handleFetchShare}
-                  disabled={isLoading || !input.trim() || (needsPassword && !password.trim())}
-                  className='px-6 py-3 bg-linear-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 disabled:opacity-50 text-white font-semibold rounded-lg transition-all duration-300 flex items-center justify-center gap-2 whitespace-nowrap'
-                >
-                  <Download className='w-5 h-5' />
-                    {isLoading ? (needsPassword ? 'Unlocking...' : 'Fetching...') : (needsPassword ? 'Unlock' : 'Fetch Files')}
-                </button>
-              </div>
-              <p className='text-slate-400 text-sm mt-2'>
-                Enter the 8-character code from your share link to download files
-              </p>
-            </div>
-          </div>
-
-            {needsPassword && !shareInfo && (
-              <div className='bg-slate-600 rounded-lg p-6 sm:p-8 mb-8'>
-                <p className='text-white font-semibold text-base sm:text-lg mb-3'>This share is password protected.</p>
-                <p className='text-slate-300 text-sm mb-4'>Enter the password to unlock the files.</p>
-                <div className='flex flex-col sm:flex-row gap-2'>
-                  <input
-                    type='password'
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    disabled={isLoading}
-                    placeholder='Enter password'
-                    className='flex-1 px-4 py-3 rounded-lg bg-slate-700 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 text-sm'
-                  />
-                  <button
-                    onClick={handleFetchShare}
-                    disabled={isLoading || !password.trim()}
-                    className='px-6 py-3 bg-linear-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 disabled:opacity-50 text-white font-semibold rounded-lg transition-all duration-300'
-                  >
-                    {isLoading ? 'Unlocking...' : 'Unlock'}
-                  </button>
-                </div>
-                {passwordError && (
-                  <p className='mt-3 text-sm text-red-300'>{passwordError}</p>
-                )}
-                {passwordAttempts > 0 && passwordAttempts < 3 && (
-                  <p className='mt-2 text-xs text-slate-400'>Attempts remaining: {3 - passwordAttempts}</p>
-                )}
-              </div>
+      {/* Input */}
+      <div className="card p-5 sm:p-6">
+        <label className="label mb-2">Share link or code</label>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleFetchShare()}
+            disabled={isLoading}
+            placeholder="https://…/d/a1b2c3d4 or a1b2c3d4"
+            className="input flex-1 font-mono! text-[13px]!"
+          />
+          <button
+            onClick={handleFetchShare}
+            disabled={isLoading || !input.trim() || (needsPassword && !password.trim())}
+            className="btn-primary shrink-0"
+          >
+            {isLoading ? 'Fetching…' : (
+              <>
+                Fetch files
+                <ArrowRight className="h-4 w-4" />
+              </>
             )}
-
-            {/* Share Info */}
-            {shareInfo && (
-            <div className={`mt-8 p-6 rounded-lg ${
-              shareInfo.status === 'success' ? 'bg-slate-600' : shareInfo.status === 'error' ? 'bg-red-900/30' : 'bg-slate-600'
-            }`}>
-              <div className='flex items-start justify-between mb-4'>
-                <div className='flex items-start gap-3 flex-1'>
-                  {shareInfo.status === 'success' ? (
-                    <CheckCircle className='w-6 h-6 text-green-400 mt-1 shrink-0' />
-                  ) : shareInfo.status === 'loading' ? (
-                    <div className='w-6 h-6 rounded-full border-2 border-blue-400 border-t-transparent animate-spin mt-1 shrink-0'></div>
-                  ) : (
-                    <AlertCircle className='w-6 h-6 text-red-400 mt-1 shrink-0' />
-                  )}
-                  <div className='flex-1 min-w-0'>
-                    {shareInfo.status === 'loading' && (
-                      <p className='text-white font-semibold'>Fetching share...</p>
-                    )}
-                    {shareInfo.status === 'success' && (
-                      <>
-                        <p className='text-white font-semibold text-base sm:text-lg mb-1'>
-                          {shareInfo.fileCount} File{(shareInfo.fileCount || 0) > 1 ? 's' : ''} Available
-                        </p>
-                        <div className='flex flex-col sm:flex-row gap-1 sm:gap-4 text-slate-300 text-xs sm:text-sm'>
-                          <span>Total: {formatSize(shareInfo.totalSize || 0)}</span>
-                          <span>Downloads: {shareInfo.downloadCount}</span>
-                          <span>Expires: {formatDate(shareInfo.expiresAt || '')}</span>
-                        </div>
-                      </>
-                    )}
-                    {shareInfo.status === 'error' && (
-                      <p className='text-red-300 text-sm'>{shareInfo.error}</p>
-                    )}
-                  </div>
-                </div>
-                <button onClick={clearDownload} className='text-slate-400 hover:text-slate-300 shrink-0'>
-                  <X className='w-6 h-6' />
-                </button>
-              </div>
-
-              {/* File list with individual download buttons */}
-              {shareInfo.status === 'success' && shareInfo.files && (
-                <div className='space-y-3'>
-                  <div className='space-y-2 max-h-64 overflow-y-auto'>
-                    {shareInfo.files.map((file) => (
-                      <div key={file.id} className='flex items-center justify-between bg-slate-700 p-3 rounded-lg'>
-                        <div className='flex items-center gap-3 flex-1 min-w-0'>
-                          <FileText className='w-5 h-5 text-blue-400 shrink-0' />
-                          <div className='min-w-0'>
-                            <p className='text-white text-sm truncate'>{file.originalName}</p>
-                            <p className='text-slate-400 text-xs'>{formatSize(file.fileSize)}</p>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => triggerDownload(file)}
-                          disabled={downloadingFileId === file.id}
-                          className='ml-3 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm rounded-lg transition-all flex items-center gap-1 whitespace-nowrap'
-                        >
-                          <Download className='w-4 h-4' />
-                          {downloadingFileId === file.id ? '...' : 'Download'}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Download All button if multiple files */}
-                  {(shareInfo.files.length > 1) && (
-                    <button
-                      onClick={downloadAll}
-                      disabled={downloadingFileId !== null}
-                      className='w-full bg-linear-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 disabled:opacity-50 text-white font-semibold py-3 rounded-lg transition-all duration-300 flex items-center justify-center gap-2'
-                    >
-                      <Download className='w-5 h-5' />
-                      Download All Files
-                    </button>
-                  )}
-
-                  {shareInfo.files.length === 1 && (
-                    <button
-                      onClick={() => shareInfo.files && triggerDownload(shareInfo.files[0])}
-                      disabled={downloadingFileId !== null}
-                      className='w-full bg-linear-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 disabled:opacity-50 text-white font-semibold py-3 rounded-lg transition-all duration-300 flex items-center justify-center gap-2'
-                    >
-                      <Download className='w-5 h-5' />
-                      {downloadingFileId ? 'Downloading...' : 'Download File'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Instructions */}
-        <div className='bg-slate-700 rounded-lg p-4 sm:p-8'>
-          <h2 className='text-xl sm:text-2xl font-bold text-white mb-4'>How to Download</h2>
-          <div className='space-y-3 text-slate-300'>
-            <p className='flex items-start gap-3'>
-              <span className='bg-blue-600 text-white rounded-full w-6 h-6 flex items-center justify-center shrink-0 text-sm font-bold mt-0.5'>1</span>
-              <span>Copy the share link you received from the uploader</span>
-            </p>
-            <p className='flex items-start gap-3'>
-              <span className='bg-blue-600 text-white rounded-full w-6 h-6 flex items-center justify-center shrink-0 text-sm font-bold mt-0.5'>2</span>
-              <span>Paste the link or just the 8-character code above</span>
-            </p>
-            <p className='flex items-start gap-3'>
-              <span className='bg-blue-600 text-white rounded-full w-6 h-6 flex items-center justify-center shrink-0 text-sm font-bold mt-0.5'>3</span>
-              <span>Click &quot;Fetch Files&quot; to see all files in the share</span>
-            </p>
-            <p className='flex items-start gap-3'>
-              <span className='bg-blue-600 text-white rounded-full w-6 h-6 flex items-center justify-center shrink-0 text-sm font-bold mt-0.5'>4</span>
-              <span>Download files individually or all at once</span>
-            </p>
-          </div>
+          </button>
         </div>
       </div>
+
+      {/* Password gate */}
+      {needsPassword && !shareInfo && (
+        <div className="card mt-4 p-5 sm:p-6">
+          <div className="mb-4 flex items-center gap-3">
+            <span className="icon-chip">
+              <Lock className="h-5 w-5 text-indigo-400" />
+            </span>
+            <div>
+              <p className="text-sm font-semibold text-white">This share is password protected</p>
+              <p className="text-xs text-zinc-500">Enter the password to unlock the files.</p>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleFetchShare()}
+              disabled={isLoading}
+              placeholder="Enter password"
+              className="input flex-1"
+            />
+            <button
+              onClick={handleFetchShare}
+              disabled={isLoading || !password.trim()}
+              className="btn-primary shrink-0"
+            >
+              {isLoading ? 'Unlocking…' : 'Unlock'}
+            </button>
+          </div>
+          {passwordError && <p className="mt-3 text-sm text-red-400">{passwordError}</p>}
+        </div>
+      )}
+
+      {/* Loading */}
+      {shareInfo?.status === 'loading' && (
+        <div className="card mt-4 flex items-center gap-3 p-5 sm:p-6">
+          <div className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent" />
+          <p className="text-sm text-zinc-400">Fetching share…</p>
+        </div>
+      )}
+
+      {/* Error */}
+      {shareInfo?.status === 'error' && (
+        <div className="mt-4 flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3.5">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-red-300">Couldn&apos;t open this share</p>
+            <p className="mt-0.5 text-sm text-red-400/80">{shareInfo.error}</p>
+          </div>
+          <button onClick={clearAll} className="rounded-md p-1 text-zinc-500 transition-colors hover:text-zinc-300" aria-label="Dismiss">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Files */}
+      {shareInfo?.status === 'success' && shareInfo.files && (
+        <div className="card mt-4 overflow-hidden">
+          {/* Summary header */}
+          <div className="flex items-center justify-between gap-4 border-b border-white/5 px-5 py-4 sm:px-6">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="icon-chip">
+                <PackageOpen className="h-5 w-5 text-indigo-400" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-white">
+                  {shareInfo.fileCount} file{(shareInfo.fileCount || 0) > 1 ? 's' : ''} &middot; {formatSize(shareInfo.totalSize || 0)}
+                </p>
+                <p className="text-xs text-zinc-500">{shareInfo.downloadCount} downloads so far</p>
+              </div>
+            </div>
+            {remaining && (
+              <span
+                className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+                  remaining === 'Expired'
+                    ? 'border-red-500/30 bg-red-500/10 text-red-400'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" />
+                {remaining === 'Expired' ? 'Expired' : `Expires in ${remaining}`}
+              </span>
+            )}
+          </div>
+
+          {/* File rows */}
+          <div className="nice-scroll max-h-80 space-y-1.5 overflow-y-auto p-4 sm:p-5">
+            {shareInfo.files.map((file) => {
+              const progress = downloadProgress[file.id]
+              const busy = progress !== undefined
+              return (
+                <div
+                  key={file.id}
+                  className="flex items-center gap-3 rounded-lg border border-white/5 bg-white/[0.03] px-3 py-2.5"
+                >
+                  <FileTypeIcon name={file.originalName} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-zinc-100">{file.originalName}</p>
+                    {busy ? (
+                      <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-indigo-500 transition-all duration-200"
+                          style={{ width: `${progress}%` }}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs text-zinc-500">{formatSize(file.fileSize)}</p>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => triggerDownload(file)}
+                    disabled={busy}
+                    className="btn-secondary shrink-0 rounded-lg! px-3.5! py-2! text-xs!"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {busy ? `${progress}%` : 'Download'}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Download all */}
+          <div className="border-t border-white/5 p-4 sm:p-5">
+            <button onClick={downloadAll} disabled={isDownloading} className="btn-success w-full">
+              <Download className="h-4 w-4" />
+              {isDownloading
+                ? 'Downloading…'
+                : shareInfo.files.length === 1
+                  ? 'Download file'
+                  : `Download all ${shareInfo.files.length} files`}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
