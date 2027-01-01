@@ -24,12 +24,10 @@ export const uploadFiles = async (
 ): Promise<UploadResponse> => {
   const formData = new FormData()
 
-  // Append all files
   files.forEach((file) => {
     formData.append('file', file)
   })
 
-  // Convert hours to milliseconds
   const deleteTimeMs = deleteTimeHours * 60 * 60 * 1000
   formData.append('deleteTime', deleteTimeMs.toString())
 
@@ -42,7 +40,7 @@ export const uploadFiles = async (
       'Content-Type': 'multipart/form-data',
     },
     onUploadProgress,
-    timeout: 120000, // 2 minutes for large uploads
+    timeout: 0, // no client-side timeout: 1GB uploads need as long as they need
   })
   return response.data
 }
