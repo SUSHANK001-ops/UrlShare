@@ -1,7 +1,7 @@
 {
   "name": "server",
   "version": "1.0.0",
-  "description": "server/\r ├─ src/\r │  ├─ config/\r │  │  ├─ db.js           ← Sequelize + Supabase creds\r │  │  └─ cloudinary.js   ← sdk config\r │  ├─ models/\r │  │  └─ FileMeta.js\r │  ├─ routes/\r │  │  ├─ upload.js\r │  │  └─ download.js\r │  ├─ controllers/\r │  │  ├─ uploadController.js\r │  │  └─ downloadController.js\r │  ├─ middleware/\r │  │  └─ errorHandler.js\r │  └─ app.js\r ├─ .env.example\r ├─ package.json\r └─ server.js             ← entry point (one-liner: app.listen)",
+  "description": "UrlShare API server - Express + PostgreSQL (Sequelize) + Cloudflare R2 storage",
   "main": "server.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
@@ -12,8 +12,8 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "axios": "^1.13.5",
-    "cloudinary": "^2.8.0",
+    "@aws-sdk/client-s3": "^3.750.0",
+    "@aws-sdk/lib-storage": "^3.750.0",
     "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",

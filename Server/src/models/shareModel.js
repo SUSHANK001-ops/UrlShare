@@ -38,7 +38,7 @@ const Share = sequelize.define('Share', {
     timestamps: true
 });
 
-// Each file belongs to a Share
+// Each file belongs to a Share and maps 1:1 to an object in Cloudflare R2
 const ShareFile = sequelize.define('ShareFile', {
     id: {
         type: DataTypes.UUID,
@@ -58,21 +58,20 @@ const ShareFile = sequelize.define('ShareFile', {
         type: DataTypes.STRING,
         allowNull: false
     },
-    cloudinaryPublicId: {
-        type: DataTypes.STRING,
-        allowNull: false
-    },
-    cloudinaryUrl: {
+    r2Key: {
         type: DataTypes.STRING(1024),
-        allowNull: false
+        allowNull: false,
+        // Existing rows from the Cloudinary era get '' on migration; the
+        // cleanup service treats them as already-gone objects.
+        defaultValue: ''
+    },
+    mimeType: {
+        type: DataTypes.STRING,
+        defaultValue: 'application/octet-stream'
     },
     fileSize: {
         type: DataTypes.BIGINT,
         defaultValue: 0
-    },
-    resourceType: {
-        type: DataTypes.STRING,
-        defaultValue: 'auto'
     }
 }, {
     timestamps: true

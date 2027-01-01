@@ -1,46 +1,38 @@
 const { Op } = require('sequelize');
-const cloudinary = require('../config/cloudinary.js');
+const { DeleteObjectsCommand } = require('@aws-sdk/client-s3');
 const { Share, ShareFile } = require('../models/shareModel.js');
+const { r2, R2_BUCKET } = require('../config/r2.js');
 
 let cleanupIntervalId = null;
 
-function getResourceTypeCandidates(resourceType) {
-    const normalized = typeof resourceType === 'string' ? resourceType.trim().toLowerCase() : '';
-    const ordered = [normalized, 'raw', 'image', 'video'];
-    const unique = [];
+// Permanently deletes the given R2 objects. Returns the keys that were
+// actually removed so callers only drop their database rows.
+async function deleteR2Objects(keys) {
+    if (!keys || keys.length === 0) return [];
 
-    for (const item of ordered) {
-        if (!item || item === 'auto') continue;
-        if (!unique.includes(item)) {
-            unique.push(item);
+    try {
+        const response = await r2.send(new DeleteObjectsCommand({
+            Bucket: R2_BUCKET,
+            Delete: {
+                Objects: keys.map((Key) => ({ Key })),
+                Quiet: false,
+            },
+        }));
+
+        const failed = new Set((response.Errors || []).map((e) => e.Key));
+        for (const e of response.Errors || []) {
+            console.error(`R2 delete failed for ${e.Key}: ${e.Code} ${e.Message}`);
         }
+        return keys.filter((Key) => !failed.has(Key));
+    } catch (error) {
+        console.error('R2 batch delete failed:', error.message);
+        return [];
     }
-
-    return unique;
 }
 
-async function deleteFromCloudinary(publicId, resourceType) {
-    const candidates = getResourceTypeCandidates(resourceType);
-
-    for (const candidate of candidates) {
-        try {
-            const result = await cloudinary.uploader.destroy(publicId, {
-                resource_type: candidate,
-                type: 'upload',
-                invalidate: true,
-            });
-
-            if (result?.result === 'ok' || result?.result === 'not found') {
-                return true;
-            }
-        } catch (error) {
-            // Try the next resource type fallback.
-        }
-    }
-
-    throw new Error(`Failed to delete Cloudinary asset: ${publicId}`);
-}
-
+// Deletes a share's objects from R2 (permanently) and then its DB rows.
+// Rows whose object failed to delete are kept so usage accounting stays
+// correct and the periodic job retries them.
 async function cleanupShareById(shareId) {
     if (!shareId) return false;
 
@@ -54,16 +46,29 @@ async function cleanupShareById(shareId) {
     }
 
     const files = Array.isArray(share.files) ? share.files : [];
-    for (const file of files) {
-        try {
-            await deleteFromCloudinary(file.cloudinaryPublicId, file.resourceType);
-        } catch (error) {
-            console.error(`Cloudinary delete failed for ${file.cloudinaryPublicId}:`, error.message);
-        }
+
+    // Legacy rows (pre-R2 migration) have an empty r2Key: no object to
+    // delete, so their rows can go straight away.
+    const legacyIds = files.filter((f) => !f.r2Key).map((f) => f.id);
+    if (legacyIds.length > 0) {
+        await ShareFile.destroy({ where: { id: legacyIds } });
     }
 
-    await Share.destroy({ where: { id: share.id } });
-    return true;
+    const keys = files.map((f) => f.r2Key).filter(Boolean);
+    const deletedKeys = await deleteR2Objects(keys);
+
+    if (deletedKeys.length > 0) {
+        await ShareFile.destroy({ where: { r2Key: deletedKeys } });
+    }
+
+    const remaining = await ShareFile.count({ where: { shareId: share.id } });
+    if (remaining === 0) {
+        await Share.destroy({ where: { id: share.id } });
+        return true;
+    }
+
+    console.warn(`Share ${share.shortCode}: ${remaining} file(s) could not be deleted from R2 yet, will retry`);
+    return false;
 }
 
 async function cleanupExpiredShares(batchLimit = 100) {
@@ -73,7 +78,6 @@ async function cleanupExpiredShares(batchLimit = 100) {
                 [Op.lte]: new Date(),
             },
         },
-        include: [{ model: ShareFile, as: 'files' }],
         order: [['expiresAt', 'ASC']],
         limit: batchLimit,
     });
@@ -82,19 +86,16 @@ async function cleanupExpiredShares(batchLimit = 100) {
         return 0;
     }
 
+    let cleaned = 0;
     for (const share of shares) {
-        for (const file of share.files || []) {
-            try {
-                await deleteFromCloudinary(file.cloudinaryPublicId, file.resourceType);
-            } catch (error) {
-                console.error(`Cloudinary delete failed for ${file.cloudinaryPublicId}:`, error.message);
-            }
-        }
-
-        await Share.destroy({ where: { id: share.id } });
+        const done = await cleanupShareById(share.id);
+        if (done) cleaned += 1;
     }
 
-    return shares.length;
+    if (cleaned > 0) {
+        console.log(`Expired cleanup: removed ${cleaned} share(s)`);
+    }
+    return cleaned;
 }
 
 function startExpiredShareCleanupJob() {

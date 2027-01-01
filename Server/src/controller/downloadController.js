@@ -1,7 +1,8 @@
-const { Share, ShareFile } = require('../models/shareModel.js');
-const axios = require('axios');
 const crypto = require('crypto');
+const { GetObjectCommand } = require('@aws-sdk/client-s3');
+const { Share, ShareFile } = require('../models/shareModel.js');
 const { cleanupShareById } = require('../services/shareCleanupService.js');
+const { r2, R2_BUCKET } = require('../config/r2.js');
 
 function isShareExpired(share) {
     return Boolean(share?.expiresAt && new Date(share.expiresAt) <= new Date());
@@ -46,7 +47,7 @@ const getShareInfo = async (req, res) => {
     try {
         const { shortCode } = req.params;
         if (!shortCode) {
-            return res.status(400).json({ error: "Shortcode is required" });
+            return res.status(400).json({ error: 'Shortcode is required' });
         }
 
         const share = await Share.findOne({
@@ -54,20 +55,19 @@ const getShareInfo = async (req, res) => {
             include: [{
                 model: ShareFile,
                 as: 'files',
-                attributes: ['id', 'originalName', 'fileSize', 'resourceType', 'createdAt']
+                attributes: ['id', 'originalName', 'fileSize', 'createdAt']
             }]
         });
 
         if (!share) {
-            return res.status(404).json({ error: "File not found or has expired" });
+            return res.status(404).json({ error: 'File not found or has expired' });
         }
 
-        // Check if expired
         if (isShareExpired(share)) {
             await cleanupShareById(share.id).catch((error) => {
                 console.error(`Failed cleaning expired share ${share.shortCode}:`, error.message);
             });
-            return res.status(410).json({ error: "This share has expired" });
+            return res.status(410).json({ error: 'This share has expired' });
         }
 
         if (!requireSharePassword(req, res, share)) {
@@ -79,10 +79,10 @@ const getShareInfo = async (req, res) => {
             shortCode: share.shortCode,
             downloadCount: share.downloadCount,
             expiresAt: share.expiresAt,
-            totalSize: share.totalSize,
+            totalSize: Number(share.totalSize),
             fileCount: share.fileCount,
             passwordProtected: Boolean(share.passwordHash),
-            files: share.files.map(f => ({
+            files: share.files.map((f) => ({
                 id: f.id,
                 originalName: f.originalName,
                 fileSize: Number(f.fileSize),
@@ -90,7 +90,7 @@ const getShareInfo = async (req, res) => {
         });
     } catch (error) {
         console.error(error);
-        res.status(500).json({ error: "Server error" });
+        res.status(500).json({ error: 'Server error' });
     }
 };
 
@@ -99,7 +99,7 @@ const redirectToDownloadPage = async (req, res) => {
     try {
         const { shortCode } = req.params;
         if (!shortCode) {
-            return res.status(400).json({ error: "Shortcode is required" });
+            return res.status(400).json({ error: 'Shortcode is required' });
         }
 
         const share = await Share.findOne({ where: { shortCode } });
@@ -114,25 +114,24 @@ const redirectToDownloadPage = async (req, res) => {
     }
 };
 
-// Download a specific file from a share
+// Download a specific file from a share (proxied from R2 through the server)
 const downloadFile = async (req, res) => {
     try {
         const { shortCode, fileId } = req.params;
         if (!shortCode || !fileId) {
-            return res.status(400).json({ error: "Shortcode and fileId are required" });
+            return res.status(400).json({ error: 'Shortcode and fileId are required' });
         }
 
         const share = await Share.findOne({ where: { shortCode } });
         if (!share) {
-            return res.status(404).json({ error: "Share not found" });
+            return res.status(404).json({ error: 'Share not found' });
         }
 
-        // Check if expired
         if (isShareExpired(share)) {
             await cleanupShareById(share.id).catch((error) => {
                 console.error(`Failed cleaning expired share ${share.shortCode}:`, error.message);
             });
-            return res.status(410).json({ error: "This share has expired" });
+            return res.status(410).json({ error: 'This share has expired' });
         }
 
         if (!requireSharePassword(req, res, share)) {
@@ -143,45 +142,45 @@ const downloadFile = async (req, res) => {
             where: { id: fileId, shareId: share.id }
         });
 
-        if (!file) {
-            return res.status(404).json({ error: "File not found in this share" });
+        if (!file || !file.r2Key) {
+            return res.status(404).json({ error: 'File not found in this share' });
         }
 
-        // Increment download count on the share
         await share.increment('downloadCount');
 
         try {
-            // Fetch the file from Cloudinary
-            const response = await axios.get(file.cloudinaryUrl, {
-                responseType: 'stream',
-                timeout: 60000
-            });
+            const object = await r2.send(new GetObjectCommand({
+                Bucket: R2_BUCKET,
+                Key: file.r2Key,
+            }));
 
-            // Set headers for file download
             const encodedName = encodeURIComponent(file.originalName);
             res.setHeader('Content-Disposition', `attachment; filename="${encodedName}"; filename*=UTF-8''${encodedName}`);
-            res.setHeader('Content-Type', response.headers['content-type'] || 'application/octet-stream');
-            if (response.headers['content-length']) {
-                res.setHeader('Content-Length', response.headers['content-length']);
+            res.setHeader('Content-Type', object.ContentType || file.mimeType || 'application/octet-stream');
+            if (object.ContentLength) {
+                res.setHeader('Content-Length', object.ContentLength);
             }
 
-            // Stream the file to client
-            response.data.pipe(res);
-
-            response.data.on('error', (error) => {
-                console.error('Stream error:', error);
+            const stream = object.Body;
+            stream.on('error', (streamError) => {
+                console.error('R2 stream error:', streamError.message);
                 if (!res.headersSent) {
                     res.status(500).json({ error: 'Download failed' });
+                } else {
+                    res.destroy(streamError);
                 }
             });
+
+            stream.pipe(res);
         } catch (fetchError) {
-            console.error('Error fetching file from Cloudinary:', fetchError.message);
-            // Fallback: redirect to Cloudinary URL
-            res.redirect(file.cloudinaryUrl);
+            console.error('Error fetching file from R2:', fetchError.message);
+            if (!res.headersSent) {
+                res.status(502).json({ error: 'Failed to fetch file from storage' });
+            }
         }
     } catch (error) {
         console.error(error);
-        res.status(500).json({ error: "Server error" });
+        res.status(500).json({ error: 'Server error' });
     }
 };
 
